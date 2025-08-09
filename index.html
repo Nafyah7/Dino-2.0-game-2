@@ -1,0 +1,377 @@
+<!doctype html>
+
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1" />
+  <title>Dino 2.0 — Day/Night Runner</title>
+  <style>
+    :root{--ui-bg:rgba(0,0,0,0.6);--btn-size:88px}
+    html,body{height:100%;margin:0;font-family:Inter,system-ui,Arial;background:#111;color:#fff;display:flex;align-items:center;justify-content:center}
+    #gameWrap{width:100%;max-width:900px;height:600px;background:#222;border-radius:12px;box-shadow:0 8px 30px rgba(0,0,0,0.6);overflow:hidden;position:relative}
+    canvas{display:block;width:100%;height:100%;background:transparent}/* UI overlays */
+.ui{position:absolute;left:12px;top:12px;z-index:30}
+.ui.right{left:auto;right:12px}
+.panel{background:var(--ui-bg);backdrop-filter:blur(6px);padding:8px;border-radius:10px}
+
+.centerPanel{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none}
+.menu{pointer-events:auto;background:rgba(0,0,0,0.55);padding:18px;border-radius:12px;text-align:center}
+.menu h2{margin:0 0 8px;font-size:20px}
+.difficulties{display:flex;gap:8px;justify-content:center;margin-bottom:12px}
+.btn{background:#fff;color:#000;padding:8px 12px;border-radius:8px;border:none;cursor:pointer}
+.btn.ghost{background:transparent;color:#fff;border:1px solid rgba(255,255,255,0.12)}
+
+/* touch jump buttons */
+.jumpBtn{position:absolute;bottom:18px;width:var(--btn-size);height:var(--btn-size);border-radius:50%;background:rgba(255,255,255,0.06);border:2px solid rgba(255,255,255,0.08);display:flex;align-items:center;justify-content:center;font-size:22px;color:#fff;z-index:40;user-select:none;touch-action:none}
+.jumpBtn:active{transform:scale(0.96)}
+#leftBtn{left:12px}
+#rightBtn{right:12px}
+
+/* score */
+.score{position:absolute;top:12px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,0.4);padding:6px 10px;border-radius:10px;z-index:30}
+
+/* small footer */
+.hint{position:absolute;bottom:6px;left:50%;transform:translateX(-50%);font-size:12px;color:rgba(255,255,255,0.7);z-index:30}
+
+@media (max-width:520px){:root{--btn-size:72px} #gameWrap{height:480px}}
+
+  </style>
+</head>
+<body>
+  <div id="gameWrap">
+    <canvas id="gameCanvas" width="900" height="600"></canvas><div class="score panel" id="score">Score: 0</div>
+
+<div class="ui" id="leftUi">
+  <div class="panel">
+    <div style="display:flex;gap:8px;align-items:center">
+      <label style="font-size:13px">Auto Day/Night</label>
+      <input id="autoDN" type="checkbox" checked />
+    </div>
+  </div>
+</div>
+
+<div class="ui right" id="rightUi">
+  <div class="panel">
+    <div style="display:flex;gap:8px;align-items:center">
+      <label style="font-size:13px">Sound</label>
+      <input id="soundToggle" type="checkbox" checked />
+    </div>
+  </div>
+</div>
+
+<div class="centerPanel">
+  <div class="menu" id="menu">
+    <h2>Dino 2.0</h2>
+    <div class="difficulties">
+      <button class="btn" data-diff="0">Beginner</button>
+      <button class="btn" data-diff="0.6">Easy</button>
+      <button class="btn" data-diff="1">Medium</button>
+      <button class="btn" data-diff="1.6">Hard</button>
+      <button class="btn" data-diff="2.4">Extreme</button>
+    </div>
+    <div style="margin-bottom:8px">Tap either jump button or press <b>Space</b> / <b>Up</b> to jump.</div>
+    <div style="display:flex;gap:6px;justify-content:center">
+      <button class="btn" id="startBtn">Start</button>
+      <button class="btn ghost" id="demoBtn">Demo</button>
+    </div>
+  </div>
+</div>
+
+<div id="leftBtn" class="jumpBtn">▲</div>
+<div id="rightBtn" class="jumpBtn">▲</div>
+
+<div class="hint">Tip: Save this page and add to your home screen to play like an app.</div>
+
+  </div><script>
+/* ======= Dino 2.0 — Canvas Runner =======
+   - Day/night cycle
+   - Two jump buttons (left+right)
+   - Difficulty levels
+   - Sounds via WebAudio
+*/
+
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+let W = canvas.width, H = canvas.height;
+
+// scale for HiDPI
+function resizeCanvas(){
+  const ratio = window.devicePixelRatio || 1;
+  const rect = canvas.getBoundingClientRect();
+  W = rect.width; H = rect.height;
+  canvas.width = Math.floor(rect.width * ratio);
+  canvas.height = Math.floor(rect.height * ratio);
+  ctx.setTransform(ratio,0,0,ratio,0,0);
+}
+window.addEventListener('resize', resizeCanvas);
+resizeCanvas();
+
+// Game vars
+let running = false;
+let score = 0;
+let speedBase = 4;
+let speedMultiplier = 1;
+let obstacles = [];
+let clouds = [];
+let particles = [];
+let gravity = 0.9;
+let autoDN = true;
+let soundOn = true;
+
+// Day/night timing
+let day = true;
+let cycleTimer = 0;
+const CYCLE_LENGTH = 30 * 1000; // 30s
+
+// Player
+const player = {
+  x:80, y:0, w:44, h:44, vy:0, onGround:false, jumping:false
+};
+
+// controls
+const leftBtn = document.getElementById('leftBtn');
+const rightBtn = document.getElementById('rightBtn');
+
+// audio — use WebAudio simple FX
+const AudioCtx = window.AudioContext || window.webkitAudioContext;
+const audioCtx = AudioCtx ? new AudioCtx() : null;
+
+function playTone(freq, type='sine', duration=0.08, gain=0.08){
+  if(!audioCtx || !soundOn) return;
+  const o = audioCtx.createOscillator();
+  const g = audioCtx.createGain();
+  o.type = type; o.frequency.value = freq;
+  g.gain.value = gain;
+  o.connect(g); g.connect(audioCtx.destination);
+  o.start();
+  o.stop(audioCtx.currentTime + duration);
+}
+function playJump(){ playTone(520,'sine',0.08,0.06); }
+function playHit(){ playTone(120,'square',0.22,0.12); }
+
+// UI elements
+const scoreEl = document.getElementById('score');
+const menu = document.getElementById('menu');
+const startBtn = document.getElementById('startBtn');
+const demoBtn = document.getElementById('demoBtn');
+const diffBtns = document.querySelectorAll('.difficulties .btn');
+const autoChk = document.getElementById('autoDN');
+const sndChk = document.getElementById('soundToggle');
+let demoMode = false;
+
+autoChk.addEventListener('change', ()=> autoDN = autoChk.checked);
+sndChk.addEventListener('change', ()=> soundOn = sndChk.checked);
+
+diffBtns.forEach(b=> b.addEventListener('click', ()=>{
+  diffBtns.forEach(x=>x.classList.remove('selected'));
+  b.classList.add('selected');
+  speedMultiplier = parseFloat(b.dataset.diff);
+}));
+
+startBtn.addEventListener('click', ()=> startGame(false));
+demoBtn.addEventListener('click', ()=> startGame(true));
+
+// jump action
+function jump(){
+  if(!running) return;
+  if(player.onGround || player.jumping){
+    player.vy = -16;
+    player.onGround = false;
+    player.jumping = true;
+    playJump();
+  }
+}
+
+leftBtn.addEventListener('touchstart', e=>{ e.preventDefault(); jump(); });
+rightBtn.addEventListener('touchstart', e=>{ e.preventDefault(); jump(); });
+leftBtn.addEventListener('mousedown', e=>{ e.preventDefault(); jump(); });
+rightBtn.addEventListener('mousedown', e=>{ e.preventDefault(); jump(); });
+
+// keyboard
+window.addEventListener('keydown', e=>{
+  if(e.code === 'Space' || e.key === 'ArrowUp'){
+    e.preventDefault(); if(!running){ startGame(false); return; } jump();
+  }
+});
+
+// obstacles
+function spawnObstacle(){
+  const h = 30 + Math.random()*50;
+  obstacles.push({x:W+40,y:H-80-h,w:20+Math.random()*20,h:h,type:0});
+}
+
+// clouds
+function spawnCloud(){
+  clouds.push({x:W+20,y:40+Math.random()*100,w:60+Math.random()*80,s:0.6+Math.random()*0.8});
+}
+
+// reset
+function resetGame(){
+  score = 0; obstacles = []; clouds = []; particles = [];
+  player.y = H-80-player.h; player.vy = 0; player.onGround = true; player.jumping=false;
+  cycleTimer = 0; day = true;
+}
+
+function startGame(demo=false){
+  demoMode = demo;
+  resetGame();
+  running = true;
+  menu.style.display = 'none';
+}
+
+// simple collision
+function rectsCollide(a,b){ return !(a.x+a.w < b.x || a.x > b.x+b.w || a.y+a.h < b.y || a.y > b.y+b.h); }
+
+let last = performance.now();
+function loop(now){
+  const dt = Math.min(40, now - last);
+  last = now;
+  if(running){
+    update(dt);
+    render();
+  }
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+function update(dt){
+  // day/night
+  if(autoDN){
+    cycleTimer += dt;
+    if(cycleTimer > CYCLE_LENGTH){ cycleTimer = 0; day = !day; }
+  }
+
+  const speed = (speedBase + score*0.02) * (1 + speedMultiplier);
+
+  // spawn obstacles
+  if(Math.random() < 0.01 + 0.004*speedMultiplier){
+    if(obstacles.length < 5) spawnObstacle();
+  }
+  // spawn clouds
+  if(Math.random() < 0.02) spawnCloud();
+
+  // update obstacles
+  for(let i=obstacles.length-1;i>=0;i--){
+    obstacles[i].x -= speed * (dt/16);
+    if(obstacles[i].x + obstacles[i].w < -40) obstacles.splice(i,1);
+  }
+
+  // update clouds
+  for(let i=clouds.length-1;i>=0;i--){
+    clouds[i].x -= 0.6 * clouds[i].s * (dt/16);
+    if(clouds[i].x + clouds[i].w < -40) clouds.splice(i,1);
+  }
+
+  // player physics
+  player.vy += gravity * (dt/16);
+  player.y += player.vy * (dt/16);
+  if(player.y + player.h >= H-80){ player.y = H-80 - player.h; player.vy=0; player.onGround=true; player.jumping=false; }
+
+  // collision check
+  for(const ob of obstacles){
+    if(rectsCollide(player, ob)){
+      running = false;
+      playHit();
+      menu.style.display = 'block';
+      startBtn.textContent = 'Restart';
+      break;
+    }
+  }
+
+  // scoring
+  score += (dt/16) * (0.6 + speedMultiplier*0.6);
+  scoreEl.textContent = 'Score: ' + Math.floor(score);
+
+  // demo mode automatic jumps
+  if(demoMode && running){ if(Math.random() < 0.01) jump(); }
+}
+
+function render(){
+  // clear
+  ctx.clearRect(0,0,W,H);
+
+  // sky
+  if(day){
+    const skyTop = '#7ec0ff';
+    const skyBot = '#bfe9ff';
+    const g = ctx.createLinearGradient(0,0,0,H);
+    g.addColorStop(0, skyTop);
+    g.addColorStop(1, skyBot);
+    ctx.fillStyle = g;
+    ctx.fillRect(0,0,W,H);
+  } else {
+    const skyTop = '#02011a';
+    const skyBot = '#07112b';
+    const g = ctx.createLinearGradient(0,0,0,H);
+    g.addColorStop(0, skyTop);
+    g.addColorStop(1, skyBot);
+    ctx.fillStyle = g;
+    ctx.fillRect(0,0,W,H);
+  }
+
+  // sun/moon
+  if(day){
+    ctx.beginPath(); ctx.fillStyle = '#fff066'; ctx.arc(W-120,80,40,0,Math.PI*2); ctx.fill();
+  } else {
+    ctx.beginPath(); ctx.fillStyle = '#fff'; ctx.arc(W-120,80,28,0,Math.PI*2); ctx.fill();
+    // stars
+    for(let i=0;i<40;i++){
+      const sx = (i*37) % W; const sy = 30 + (i*17)%120; ctx.fillStyle = 'rgba(255,255,255,' + (Math.sin((i+performance.now()/500)%6)*0.5+0.5) + ')'; ctx.fillRect(sx,sy,1.8,1.8);
+    }
+  }
+
+  // clouds (day only, subtle in night)
+  ctx.save();
+  for(const c of clouds){
+    ctx.globalAlpha = day ? 0.9 : 0.25;
+    drawCloud(c.x, c.y, c.w, c.s);
+  }
+  ctx.restore();
+
+  // ground
+  ctx.fillStyle = day ? '#6fbf4b' : '#244b2a';
+  ctx.fillRect(0,H-80,W,80);
+  // ground pattern
+  ctx.strokeStyle = 'rgba(255,255,255,0.04)';
+  for(let x=0;x<W;x+=20){ ctx.beginPath(); ctx.moveTo(x,H-50); ctx.lineTo(x+10,H-30); ctx.stroke(); }
+
+  // obstacles
+  ctx.fillStyle = day ? '#6a4e2d' : '#b8864a';
+  for(const ob of obstacles){
+    roundRect(ctx, ob.x, ob.y, ob.w, ob.h, 6); ctx.fill();
+  }
+
+  // player — pixel-ish dino
+  drawDino(player.x, player.y, player.w, player.h);
+}
+
+function drawCloud(x,y,w,s){
+  ctx.beginPath(); ctx.ellipse(x + w*0.3, y, w*0.3*s, 18*s, 0,0,Math.PI*2);
+  ctx.ellipse(x + w*0.6, y-6, w*0.35*s, 20*s, 0,0,Math.PI*2);
+  ctx.ellipse(x + w*0.8, y+4, w*0.25*s, 14*s, 0,0,Math.PI*2);
+  ctx.fillStyle = '#fff'; ctx.fill();
+}
+
+function roundRect(ctx,x,y,w,h,r){ ctx.beginPath(); ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r); ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath(); }
+
+function drawDino(x,y,w,h){
+  // body
+  ctx.fillStyle = '#1b1b1b';
+  roundRect(ctx,x,y,w,h,6); ctx.fill();
+  // eye
+  ctx.fillStyle = '#fff'; ctx.fillRect(x+30,y+10,6,6);
+  ctx.fillStyle = '#000'; ctx.fillRect(x+32,y+12,2,2);
+  // leg simple
+  ctx.fillStyle = '#111'; ctx.fillRect(x+28,y+h-10,8,10);
+}
+
+// start with a few clouds
+for(let i=0;i<4;i++) spawnCloud();
+
+// Helpful: let user save canvas as file (we will provide whole HTML so they can save the file themselves)
+
+// initial reset
+resetGame();
+
+</script></body>
+</html>
